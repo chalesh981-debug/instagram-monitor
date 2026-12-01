@@ -1,107 +1,100 @@
 
 import requests
-import time
 import json
 import os
+import time
 
-TOKEN = os.environ.get("BOT_TOKEN")
+TOKEN = os.environ["BOT_TOKEN"]
 API = f"https://api.telegram.org/bot{TOKEN}/"
-USERS_FILE = "usernames.json"
+STATE_FILE = "state.json"
 
-def load_users():
-    try:
-        with open(USERS_FILE, "r") as f:
+def load_state():
+    if os.path.exists(STATE_FILE):
+        with open(STATE_FILE) as f:
             return json.load(f)
-    except:
-        return {}
+    return {"users": {}, "status": {}, "offset": 0}
 
-def save_users(users):
-    with open(USERS_FILE, "w") as f:
-        json.dump(users, f)
+def save_state(state):
+    with open(STATE_FILE, "w") as f:
+        json.dump(state, f, indent=2)
 
 def send(chat_id, message):
-    requests.post(API + "sendMessage", data={
-        "chat_id": chat_id,
-        "text": message
-    })
+    requests.post(API + "sendMessage",
+                  data={"chat_id": chat_id, "text": message},
+                  timeout=20)
 
 def check_instagram(username):
-    url = f"https://www.instagram.com/{username}/"
     try:
-        r = requests.get(url, headers={
-            "User-Agent": "Mozilla/5.0"
-        }, timeout=15)
+        r = requests.get(
+            f"https://www.instagram.com/{username}/",
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=15
+        )
         if r.status_code == 404:
             return False
         if r.status_code == 200:
-            text = r.text.lower()
-            if "sorry, this page isn't available" in text:
-                return False
-            return True
-    except:
-        pass
-    return None
+            html = r.text.lower()
+            if "profilepage_" in html:
+                return True
+        return None
+    except requests.RequestException:
+        return None
 
-offset = 0
-users = load_users()
-last_status = {}
+def main():
+    state = load_state()
 
-print("Instagram Monitor Started")
+    updates = requests.get(
+        API + "getUpdates",
+        params={"offset": state["offset"], "timeout": 10},
+        timeout=20
+    ).json()
 
-while True:
-    try:
-        updates = requests.get(
-            API + "getUpdates",
-            params={"offset": offset, "timeout": 20},
-            timeout=25
-        ).json()
+    for update in updates.get("result", []):
+        state["offset"] = update["update_id"] + 1
+        msg = update.get("message", {})
+        chat = str(msg.get("chat", {}).get("id", ""))
+        cmd = msg.get("text", "").strip()
 
-        for update in updates.get("result", []):
-            offset = update["update_id"] + 1
-            msg = update.get("message", {})
-            chat_id = str(msg.get("chat", {}).get("id", ""))
-            command = msg.get("text", "").strip()
+        if not chat:
+            continue
 
-            if command == "/start":
-                send(chat_id,
-                     "ربات پایش اینستاگرام فعال شد!\n"
-                     "/add username برای افزودن پیج\n"
-                     "/list نمایش پیج‌ها\n"
-                     "/remove username حذف پیج")
+        if cmd == "/start":
+            send(chat, "ربات فعال است!\n/add username\n/list\n/remove username")
 
-            elif command.startswith("/add "):
-                username = command.split(maxsplit=1)[1].replace("@", "").strip()
-                users.setdefault(chat_id, [])
-                if username not in users[chat_id]:
-                    users[chat_id].append(username)
-                    save_users(users)
-                    send(chat_id, f"پیج @{username} اضافه شد.")
+        elif cmd.startswith("/add "):
+            name = cmd.split(maxsplit=1)[1].replace("@", "").strip()
+            state["users"].setdefault(chat, [])
+            if name not in state["users"][chat]:
+                state["users"][chat].append(name)
+                send(chat, f"@{name} اضافه شد.")
 
-            elif command == "/list":
-                names = users.get(chat_id, [])
-                send(chat_id, "\n".join("@" + n for n in names)
-                     if names else "لیست خالی است.")
+        elif cmd == "/list":
+            names = state["users"].get(chat, [])
+            send(chat, "\n".join("@" + n for n in names)
+                 if names else "لیست خالی است.")
 
-            elif command.startswith("/remove "):
-                username = command.split(maxsplit=1)[1].replace("@", "").strip()
-                users.setdefault(chat_id, [])
-                if username in users[chat_id]:
-                    users[chat_id].remove(username)
-                    save_users(users)
-                    send(chat_id, f"@{username} حذف شد.")
+        elif cmd.startswith("/remove "):
+            name = cmd.split(maxsplit=1)[1].replace("@", "").strip()
+            names = state["users"].get(chat, [])
+            if name in names:
+                names.remove(name)
+                state["status"].pop(name, None)
+                send(chat, f"@{name} حذف شد.")
 
-        for chat_id, names in users.items():
-            for username in names:
-                status = check_instagram(username)
+    for chat, names in state["users"].items():
+        for name in names:
+            current = check_instagram(name)
+            previous = state["status"].get(name)
 
-                if status is True and last_status.get(username) is False:
-                    send(chat_id,
-                         f"احتمالاً پیج @{username} دوباره فعال شده است!")
+            if current is True and previous is False:
+                send(chat, f"احتمالاً پیج @{name} دوباره فعال شده!")
 
-                if status is not None:
-                    last_status[username] = status
+            if current is not None:
+                state["status"][name] = current
 
-    except Exception as e:
-        print("Error:", e)
+            time.sleep(2)
 
-    time.sleep(300)
+    save_state(state)
+
+if __name__ == "__main__":
+    main()
